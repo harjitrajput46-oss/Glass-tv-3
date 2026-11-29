@@ -1,0 +1,471 @@
+name: Build GLASS TV APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Create project files
+        run: |
+          rm -rf proj && mkdir -p proj && cd proj
+          cat > settings.gradle << 'EOF_1'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "GlassTV"
+          include ':app'
+          EOF_1
+          cat > build.gradle << 'EOF_2'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF_2
+          cat > gradle.properties << 'EOF_3'
+          org.gradle.jvmargs=-Xmx2g
+          android.nonTransitiveRClass=true
+          EOF_3
+          mkdir -p app
+          cat > app/build.gradle << 'EOF_4'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.glasstv.launcher'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.glasstv.launcher"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF_4
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml << 'EOF_5'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+              <uses-feature android:name="android.software.leanback" android:required="false"/>
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+              <application
+                  android:label="GLASS TV"
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:stateNotNeeded="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.HOME"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_5
+          mkdir -p app/src/main/java/com/glasstv/launcher
+          cat > app/src/main/java/com/glasstv/launcher/MainActivity.java << 'EOF_6'
+          package com.glasstv.launcher;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.drawable.Drawable;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.ByteArrayOutputStream;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  web = new WebView(this);
+                  web.setBackgroundColor(0xFF0A0A0F);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient());
+                  web.addJavascriptInterface(new Bridge(), "Native");
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+                  web.requestFocus();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (web != null) {
+                      web.evaluateJavascript("if(typeof refresh==='function')refresh();", null);
+                  }
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  if (web != null) {
+                      web.evaluateJavascript("if(typeof goHome==='function')goHome();", null);
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web != null) {
+                      web.evaluateJavascript("if(typeof onBack==='function')onBack();", null);
+                  }
+              }
+
+              private String iconB64(Drawable d) {
+                  try {
+                      Bitmap bm = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888);
+                      Canvas cv = new Canvas(bm);
+                      d.setBounds(0, 0, 160, 160);
+                      d.draw(cv);
+                      ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                      bm.compress(Bitmap.CompressFormat.PNG, 100, bo);
+                      return Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
+                  } catch (Exception e) {
+                      return "";
+                  }
+              }
+
+              class Bridge {
+                  @JavascriptInterface
+                  public String getApps() {
+                      JSONArray out = new JSONArray();
+                      try {
+                          PackageManager pm = getPackageManager();
+                          Set<String> seen = new HashSet<String>();
+                          List<JSONObject> items = new ArrayList<JSONObject>();
+                          String[] cats = {Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER};
+                          for (String c : cats) {
+                              Intent i = new Intent(Intent.ACTION_MAIN);
+                              i.addCategory(c);
+                              for (ResolveInfo r : pm.queryIntentActivities(i, 0)) {
+                                  String p = r.activityInfo.packageName;
+                                  if (p.equals(getPackageName()) || !seen.add(p)) continue;
+                                  JSONObject o = new JSONObject();
+                                  o.put("name", String.valueOf(r.loadLabel(pm)));
+                                  o.put("pkg", p);
+                                  o.put("icon", iconB64(r.loadIcon(pm)));
+                                  items.add(o);
+                              }
+                          }
+                          Collections.sort(items, new Comparator<JSONObject>() {
+                              public int compare(JSONObject a, JSONObject b) {
+                                  return a.optString("name").compareToIgnoreCase(b.optString("name"));
+                              }
+                          });
+                          for (JSONObject o : items) out.put(o);
+                          JSONObject st = new JSONObject();
+                          st.put("name", "Settings");
+                          st.put("pkg", "::settings");
+                          st.put("icon", "");
+                          out.put(st);
+                      } catch (Exception e) {
+                      }
+                      return out.toString();
+                  }
+
+                  @JavascriptInterface
+                  public void launch(final String pkg) {
+                      runOnUiThread(new Runnable() {
+                          public void run() {
+                              try {
+                                  Intent i = getPackageManager().getLeanbackLaunchIntentForPackage(pkg);
+                                  if (i == null) i = getPackageManager().getLaunchIntentForPackage(pkg);
+                                  if (i != null) startActivity(i);
+                              } catch (Exception e) {
+                              }
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void openSetting(final String action) {
+                      runOnUiThread(new Runnable() {
+                          public void run() {
+                              try {
+                                  if (action == null || !action.startsWith("android.settings.")) return;
+                                  Intent i = new Intent(action);
+                                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                  startActivity(i);
+                              } catch (Exception e) {
+                                  try {
+                                      Intent f = new Intent(Settings.ACTION_SETTINGS);
+                                      f.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                      startActivity(f);
+                                  } catch (Exception e2) {
+                                  }
+                              }
+                          }
+                      });
+                  }
+              }
+          }
+          EOF_6
+          mkdir -p app/src/main/assets
+          cat > app/src/main/assets/index.html << 'EOF_7'
+          <!DOCTYPE html>
+          <html>
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>GLASS TV</title>
+          <style>
+          html,body{margin:0;background:#07070b;color:#fff;font-family:-apple-system,"SF Pro Display",Roboto,"Helvetica Neue",Arial,sans-serif;overflow-x:hidden}
+          .bg{position:fixed;top:0;left:0;right:0;bottom:0;overflow:hidden;background:#07070b}
+          .l{position:absolute;top:0;left:0;right:0;bottom:0;opacity:0;-webkit-transition:opacity .8s ease;transition:opacity .8s ease}
+          .l.on{opacity:1}
+          .key{position:absolute;right:7vw;top:6vh;width:36vw;height:36vw;background-repeat:no-repeat;background-position:center;background-size:contain;opacity:.32;-webkit-transition:opacity .6s;transition:opacity .6s}
+          .shade{position:absolute;top:0;left:0;right:0;bottom:0;background:-webkit-linear-gradient(top,rgba(0,0,0,.35),rgba(0,0,0,0) 28%,rgba(0,0,0,0) 50%,rgba(0,0,0,.75));background:linear-gradient(180deg,rgba(0,0,0,.35),rgba(0,0,0,0) 28%,rgba(0,0,0,0) 50%,rgba(0,0,0,.75))}
+          .top{position:fixed;top:4vh;left:5vw;right:3vw;z-index:5}
+          .title{font-family:Impact,"Arial Black",Haettenschweiler,sans-serif;text-transform:uppercase;letter-spacing:.03em;font-size:5vw;line-height:1;text-shadow:0 4px 20px rgba(0,0,0,.6);max-width:60vw}
+          .sub{font-size:1.6vw;margin-top:1vh;opacity:.85;text-shadow:0 2px 10px rgba(0,0,0,.6)}
+          .pill{position:absolute;top:0;right:0;padding:.5vw .6vw .5vw 1.4vw;border-radius:999px;font-size:1.5vw;font-weight:500;white-space:nowrap}
+          .av{display:inline-block;vertical-align:middle;width:2.8vw;height:2.8vw;border-radius:50%;margin-left:.9vw;background:-webkit-linear-gradient(top,#ffb36b,#8a3a1f);background:linear-gradient(180deg,#ffb36b,#8a3a1f);border:2px solid rgba(255,255,255,.75)}
+          .glass{background:-webkit-linear-gradient(top,rgba(255,255,255,.22),rgba(255,255,255,.06));background:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,.06));border:1px solid rgba(255,255,255,.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -1px 0 rgba(255,255,255,.08),0 12px 34px rgba(0,0,0,.4)}
+          @supports((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){.glass{-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%)}}
+          .scroll{position:relative;z-index:2;padding-top:57vh;padding-bottom:10vh;-webkit-transition:-webkit-transform .55s ease;transition:transform .55s ease}
+          body.full .scroll{-webkit-transform:translateY(100vh);transform:translateY(100vh)}
+          .hint{text-align:center;font-size:1.15vw;opacity:.85;height:3.6vh;margin-bottom:.8vh;text-shadow:0 1px 6px rgba(0,0,0,.7)}
+          .hint b{display:block;font-size:1.4vw;line-height:.8;opacity:.8}
+          .dock{width:94vw;margin:0 auto 3.5vh;padding:1.2vw 0 3.4vw 1.1vw;border-radius:2.8vw;white-space:nowrap}
+          .t{display:inline-block;vertical-align:top;position:relative;width:13.4vw;height:8.1vw;margin:0 1.6vw 0 0;border-radius:1.4vw;text-decoration:none;color:#fff;outline:none;text-align:center;-webkit-transition:-webkit-transform .22s ease,box-shadow .22s ease;transition:transform .22s ease,box-shadow .22s ease;box-shadow:0 8px 20px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.3)}
+          .t.ic{background:-webkit-linear-gradient(top,#2b2b31,#101014);background:linear-gradient(180deg,#2b2b31,#101014)}
+          .t img{display:block;width:5.9vw;height:5.9vw;margin:1.1vw auto 0;border-radius:1.3vw}
+          .t i{display:block;font-style:normal;font-weight:700;font-size:3.6vw;line-height:8.1vw}
+          .t:after{content:"";position:absolute;top:0;left:0;right:0;height:48%;border-radius:1.4vw 1.4vw 0 0;background:-webkit-linear-gradient(top,rgba(255,255,255,.22),rgba(255,255,255,0));background:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,0));pointer-events:none}
+          .t em{position:absolute;left:-2vw;right:-2vw;top:100%;margin-top:.9vw;font-style:normal;font-size:1.25vw;font-weight:600;opacity:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-shadow:0 1px 6px rgba(0,0,0,.7)}
+          .t:focus,.t:hover{-webkit-transform:scale(1.14) translateY(-.5vw);transform:scale(1.14) translateY(-.5vw);box-shadow:0 0 0 .2vw rgba(255,255,255,.55),0 24px 44px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.6);z-index:3}
+          .t:focus em,.t:hover em{opacity:1}
+          #settings{display:none;position:fixed;top:0;left:0;right:0;bottom:0;z-index:20;overflow-y:auto;background:-webkit-linear-gradient(top,#17171d,#0a0a0e);background:linear-gradient(180deg,#17171d,#0a0a0e)}
+          #settings.on{display:block}
+          #settings h1{text-align:center;font-size:3.4vw;font-weight:600;margin:7vh 0 4vh}
+          #slist{width:58vw;margin:0 auto;padding-bottom:12vh}
+          .sr{display:block;position:relative;height:5.6vw;margin-bottom:1.1vw;border-radius:1.4vw;text-decoration:none;color:#fff;outline:none;-webkit-transition:-webkit-transform .2s,background .2s;transition:transform .2s,background .2s}
+          .si{position:absolute;left:1.4vw;top:1.2vw;width:3.2vw;height:3.2vw;line-height:3.2vw;border-radius:.8vw;text-align:center;font-size:1.7vw;font-weight:700}
+          .sn{position:absolute;left:6.2vw;top:0;line-height:5.6vw;font-size:2vw}
+          .sc{position:absolute;right:2vw;top:0;line-height:5.4vw;font-size:2.6vw;opacity:.6}
+          .sr:focus{-webkit-transform:scale(1.04);transform:scale(1.04);background:-webkit-linear-gradient(top,rgba(255,255,255,.5),rgba(255,255,255,.2));background:linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,.2));border-color:rgba(255,255,255,.85)}
+          .live{position:absolute;top:0;left:0;right:0;bottom:0;overflow:hidden}
+          .blob{position:absolute;border-radius:50%;will-change:transform;background:-webkit-radial-gradient(circle,rgba(255,255,255,.17),rgba(255,255,255,0) 65%);background:radial-gradient(circle,rgba(255,255,255,.17),rgba(255,255,255,0) 65%)}
+          .b1{left:-10vw;top:-15vw;width:55vw;height:55vw;-webkit-animation:d1 20s ease-in-out infinite alternate;animation:d1 20s ease-in-out infinite alternate}
+          .b2{right:-10vw;top:3vw;width:50vw;height:50vw;-webkit-animation:d2 26s ease-in-out infinite alternate;animation:d2 26s ease-in-out infinite alternate}
+          .b3{left:25vw;bottom:-25vw;width:60vw;height:60vw;-webkit-animation:d3 32s ease-in-out infinite alternate;animation:d3 32s ease-in-out infinite alternate}
+          .sweep{position:absolute;top:-25vh;left:0;width:20vw;height:150vh;will-change:transform;background:-webkit-linear-gradient(left,rgba(255,255,255,0),rgba(255,255,255,.07),rgba(255,255,255,0));background:linear-gradient(90deg,rgba(255,255,255,0),rgba(255,255,255,.07),rgba(255,255,255,0));-webkit-animation:sw 16s linear infinite;animation:sw 16s linear infinite}
+          .key{-webkit-animation:fl 10s ease-in-out infinite alternate;animation:fl 10s ease-in-out infinite alternate}
+          .noanim .blob,.noanim .sweep,.noanim .key{-webkit-animation:none;animation:none}
+          @-webkit-keyframes d1{from{-webkit-transform:translate(0,0) scale(1)}to{-webkit-transform:translate(18vw,12vw) scale(1.25)}}
+          @keyframes d1{from{transform:translate(0,0) scale(1)}to{transform:translate(18vw,12vw) scale(1.25)}}
+          @-webkit-keyframes d2{from{-webkit-transform:translate(0,0) scale(1)}to{-webkit-transform:translate(-22vw,-6vw) scale(1.18)}}
+          @keyframes d2{from{transform:translate(0,0) scale(1)}to{transform:translate(-22vw,-6vw) scale(1.18)}}
+          @-webkit-keyframes d3{from{-webkit-transform:translate(0,0) scale(1)}to{-webkit-transform:translate(-12vw,-14vw) scale(1.3)}}
+          @keyframes d3{from{transform:translate(0,0) scale(1)}to{transform:translate(-12vw,-14vw) scale(1.3)}}
+          @-webkit-keyframes sw{from{-webkit-transform:translateX(-40vw) rotate(18deg)}to{-webkit-transform:translateX(170vw) rotate(18deg)}}
+          @keyframes sw{from{transform:translateX(-40vw) rotate(18deg)}to{transform:translateX(170vw) rotate(18deg)}}
+          @-webkit-keyframes fl{from{-webkit-transform:translateY(0)}to{-webkit-transform:translateY(3vh)}}
+          @keyframes fl{from{transform:translateY(0)}to{transform:translateY(3vh)}}
+          </style>
+          </head>
+          <body>
+          <div class="bg"><div class="l" id="a"></div><div class="l" id="b"></div><div class="live"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div><div class="sweep"></div></div><div class="key" id="key"></div><div class="shade"></div></div>
+          <div class="top">
+            <div class="title" id="title">GLASS TV</div>
+            <div class="sub" id="sub"></div>
+            <div class="pill glass"><span id="clock">9:41 AM</span><span class="av"></span></div>
+          </div>
+          <div class="scroll" id="scroll">
+            <div class="hint"><b>&#710;</b>Upar dabayein: full screen</div>
+            <div id="rows"></div>
+          </div>
+          <div id="settings"><h1>Settings</h1><div id="slist"></div></div>
+          <script>
+          var rl=6,tiles=[],cur=0,mode="home";
+          var A=document.getElementById("a"),B=document.getElementById("b"),on=A;
+          var SAMPLE=[{name:"YouTube"},{name:"Netflix"},{name:"Prime Video"},{name:"Spotify"},{name:"Gallery"},{name:"Settings",pkg:"::settings"},{name:"Files"},{name:"Browser"}];
+          var SET=[
+          ["Live Wallpaper","::anim","#ff453a"],
+          ["General","android.settings.SETTINGS","#8e8e93"],
+          ["Display","android.settings.DISPLAY_SETTINGS","#0a84ff"],
+          ["Sound","android.settings.SOUND_SETTINGS","#ff375f"],
+          ["Network","android.settings.WIFI_SETTINGS","#30b0c7"],
+          ["Bluetooth","android.settings.BLUETOOTH_SETTINGS","#0a84ff"],
+          ["Apps","android.settings.APPLICATION_SETTINGS","#ff9f0a"],
+          ["Storage","android.settings.INTERNAL_STORAGE_SETTINGS","#636366"],
+          ["Date and Time","android.settings.DATE_SETTINGS","#5e5ce6"],
+          ["Language","android.settings.LOCALE_SETTINGS","#30d158"],
+          ["Accessibility","android.settings.ACCESSIBILITY_SETTINGS","#0a84ff"],
+          ["About","android.settings.DEVICE_INFO_SETTINGS","#8e8e93"]
+          ];
+          var srows=[];
+          function hue(s){var h=0,i;for(i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))%360;return h}
+          function grad(h){var h2=(h+30)%360;return "radial-gradient(ellipse at 72% 32%,hsla("+h+",85%,52%,.7),hsla("+h+",85%,52%,0) 60%),linear-gradient(135deg,hsl("+h+",40%,5%),hsl("+h+",45%,13%) 55%,hsl("+h2+",55%,30%))"}
+          function show(n){
+            var t=tiles[n];if(!t)return;cur=n;
+            var nx=(on===A)?B:A;
+            nx.style.background=t.g;nx.className="l on";on.className="l";on=nx;
+            document.getElementById("title").textContent=t.n;
+            document.getElementById("sub").textContent="OK dabakar kholiye";
+            document.getElementById("key").style.backgroundImage=t.icon?"url(data:image/png;base64,"+t.icon+")":"none";
+          }
+          function apps(){
+            var list;
+            try{if(window.Native){list=JSON.parse(Native.getApps())}}catch(e){}
+            if(!list)list=SAMPLE;
+            var si=-1,i;
+            for(i=0;i<list.length;i++){if(list[i].pkg==="::settings")si=i}
+            if(si>=0){var st=list.splice(si,1)[0];var at=Math.min(5,list.length);list.splice(at,0,st)}
+            return list;
+          }
+          function build(){
+            var list=apps(),rows=document.getElementById("rows"),dock=null,i;
+            rows.innerHTML="";tiles=[];
+            for(i=0;i<list.length;i++){
+              if(i%rl===0){dock=document.createElement("div");dock.className="dock glass";rows.appendChild(dock)}
+              (function(it,idx){
+                var a=document.createElement("a");a.href="#";
+                var h=hue(it.pkg||it.name);
+                if(it.icon){a.className="t ic";var im=document.createElement("img");im.src="data:image/png;base64,"+it.icon;a.appendChild(im)}
+                else{a.className="t";a.style.background="hsl("+h+",55%,36%)";var ii=document.createElement("i");ii.textContent=it.name.charAt(0);a.appendChild(ii)}
+                var em=document.createElement("em");em.textContent=it.name;a.appendChild(em);
+                a.onclick=function(){
+                  if(it.pkg==="::settings"){openSettings()}
+                  else if(window.Native){Native.launch(it.pkg)}
+                  return false};
+                a.addEventListener("focus",function(){show(idx)},false);
+                dock.appendChild(a);
+                tiles.push({el:a,n:it.name,g:grad(h),icon:it.icon||""});
+              })(list[i],i);
+            }
+          }
+          function buildSettings(){
+            var box=document.getElementById("slist"),i;
+            box.innerHTML="";srows=[];
+            for(i=0;i<SET.length;i++){
+              (function(s){
+                var a=document.createElement("a");a.href="#";a.className="sr glass";
+                var ic=document.createElement("span");ic.className="si";ic.style.background=s[2];ic.textContent=s[0].charAt(0);
+                var nm=document.createElement("span");nm.className="sn";nm.textContent=s[0];
+                var ch=document.createElement("span");ch.className="sc";ch.innerHTML="&#8250;";if(s[1]==="::anim"){ch.textContent=applyAnim()?"On":"Off";ch.style.fontSize="1.8vw"}
+                a.appendChild(ic);a.appendChild(nm);a.appendChild(ch);
+                a.onclick=function(){if(s[1]==="::anim"){ch.textContent=toggleAnim()?"On":"Off";return false}if(window.Native){Native.openSetting(s[1])}return false};
+                box.appendChild(a);srows.push(a);
+              })(SET[i]);
+            }
+          }
+          function openSettings(){
+            mode="settings";
+            document.getElementById("settings").className="on";
+            srows[0].focus();
+          }
+          function closeSettings(){
+            mode="home";
+            document.getElementById("settings").className="";
+            if(tiles.length)tiles[cur].el.focus();
+          }
+          function fullOn(){mode="full";document.body.className="full";window.scrollTo(0,0);if(document.activeElement&&document.activeElement.blur)document.activeElement.blur()}
+          function fullOff(){mode="home";document.body.className="";if(tiles.length)go(cur)}
+          function go(n){
+            if(n<0||n>=tiles.length)return;
+            tiles[n].el.focus();
+            try{tiles[n].el.scrollIntoView({block:"center",inline:"center",behavior:"smooth"})}catch(e){tiles[n].el.scrollIntoView()}
+          }
+          function refresh(){
+            if(mode==="settings")return;
+            var keep=cur;build();
+            if(tiles.length){if(keep>=tiles.length)keep=0;show(keep);if(mode==="home")tiles[keep].el.focus()}
+          }
+          function goHome(){
+            if(mode==="settings")closeSettings();
+            if(mode==="full")fullOff();
+            window.scrollTo(0,0);
+            if(tiles.length)go(0);
+          }
+          function onBack(){
+            if(mode==="settings"){closeSettings();return}
+            if(mode==="full"){fullOff();return}
+            goHome();
+          }
+          function pad(n){return n<10?"0"+n:""+n}
+          function tick(){var d=new Date(),h=d.getHours(),m=d.getMinutes(),ap=h>=12?"PM":"AM";h=h%12;if(h===0)h=12;document.getElementById("clock").textContent=h+":"+pad(m)+" "+ap}
+          tick();setInterval(tick,20000);
+          document.addEventListener("keydown",function(e){
+            var k=e.keyCode;
+            if(mode==="full"){
+              if(k===38||k===40||k===13||k===23||k===37||k===39){e.preventDefault();fullOff()}
+              return;
+            }
+            if(k<37||k>40)return;
+            e.preventDefault();
+            var j,n=-1;
+            if(mode==="settings"){
+              for(j=0;j<srows.length;j++){if(srows[j]===document.activeElement)n=j}
+              if(n<0){srows[0].focus();return}
+              var t=-1;
+              if(k===38)t=n-1;else if(k===40)t=n+1;
+              if(t>=0&&t<srows.length){srows[t].focus();try{srows[t].scrollIntoView({block:"center",behavior:"smooth"})}catch(x){srows[t].scrollIntoView()}}
+              return;
+            }
+            for(j=0;j<tiles.length;j++){if(tiles[j].el===document.activeElement)n=j}
+            if(n<0){go(0);return}
+            var len=tiles.length,lastRowStart=Math.floor((len-1)/rl)*rl;
+            if(k===37){if(n%rl>0)go(n-1)}
+            else if(k===39){if(n%rl<rl-1&&n+1<len)go(n+1)}
+            else if(k===38){if(n>=rl)go(n-rl);else fullOn()}
+            else if(k===40){if(n+rl<len)go(n+rl);else if(n<lastRowStart)go(len-1)}
+          },false);
+          function applyAnim(){var v=true;try{v=localStorage.getItem("anim")!=="off"}catch(e){}document.documentElement.className=v?"":"noanim";return v}
+          function toggleAnim(){var v=applyAnim();try{localStorage.setItem("anim",v?"off":"on")}catch(e){}return applyAnim()}
+          applyAnim();
+          buildSettings();
+          refresh();
+          </script>
+          </body>
+          </html>
+          EOF_7
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+        working-directory: proj
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassTV-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
